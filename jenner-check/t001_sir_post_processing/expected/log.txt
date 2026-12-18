@@ -1,0 +1,288 @@
+1          options obs=100; /* cap input rows for the captured run */
+NOTE: Option OBS changed to 100.
+2          libname store ".";
+NOTE: Libref STORE was successfully assigned as follows:
+      Engine:        PARQUET
+      Physical Name: /tmp/work/r_f145d5af368c4a0180becab273030218
+3
+4          /* Below are assumption and variable inputs */
+5
+6          		proc datasets lib=work kill;quit;
+NOTE: 
+                       Directory
+
+       Libref             WORK
+       Engine             PARQUET
+       Physical Name      /tmp/work/r_f145d5af368c4a0180becab273030218/work/ced4965a-b390-4980-ba6f-c61ed0378293
+       Filename           /tmp/work/r_f145d5af368c4a0180becab273030218/work/ced4965a-b390-4980-ba6f-c61ed0378293
+
+       (no members)
+
+NOTE: PROCEDURE DATASETS used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+7          			%let Admission_Rate=1.0; /*setting to 1 as our total population is reduced to 3% of total to mimic 3% admit rate*/
+8          			%LET HOSP_LOS=7; /*Hospital Length of Stay*/
+9          			%let DiagnosedRate=1.0; /* 1.0 is no adjustment for missed diagnosis*/
+10         			%let ICUPercent =.25;
+11         %let VentPercent=.22; /*Percent of admitted needing ICU*/
+12         			%let KnownAdmits=5.0; /*Number of total admits at start of curve*/
+13         /* population of 21 counties arround cuyahoga= 4390484 *.03*(.23+.29)	=68473		 */
+14         /*N (Population)*/%let Population=68490;/*this is CC market share and UH market share* 3% admit *total population of 21 county */
+15         			%let MarketSharePercent=1.0;/*Market share percent - this is no longer used so set to 1.0*/
+16         			%let RecoveryDays=14; /* number of days remaining in Infectious column*/
+17         			%let Scenario=base; %let ScenarioSource=BATCH;
+18         %let doublingtime=4.25; /*Not used in fitting algorithm in favor of calculated R(0) and R(t)*/
+19         			%let DAY_ZERO='13MAR2020'd;
+20         			%let ECMO_RATE=.03; /*Percent of admissions that require ECMO*/
+21         			%let ECMO_LOS=6; /*Length of stay for those using ECMO*/
+22         			%LET VENT_RATE=.22; /*percent of admitted needing ventilation*/
+23         			%LET VENT_LOS=10; /*Length of stay for those on invasive ventilator*/
+24         			%LET DIAL_RATE=.03; /*percent of admissions needing dialysis*/
+25         			%LET DIAL_LOS=11; /* length of stay for those utilizing dialysis*/
+26         			%LET ICU_LOS=17; /*length of stay for those in ICU*/
+27         			%LET Incubationperiod=1;
+28         			%LET initrecovered=0;
+29         			%LET FATALITYRATE=0;
+30
+31
+32
+33         			%LET HOSP_RATE = %SYSEVALF(&Admission_Rate. * &DiagnosedRate.); /*rate of those infected being admitted (Set to 1.0 for admit fitting)*/
+34         				%LET ICU_RATE = %SYSEVALF(&ICUPercent. * &DiagnosedRate.);
+35         				%LET VENT_RATE = %SYSEVALF(&VentPErcent. * &DiagnosedRate.);
+36         			* calculated parameters used in models;
+37         /* 			%let I=5; /*Static entry admission number to allow fitting  */
+38         				%LET I = %SYSEVALF(&KnownAdmits. /
+39         											&MarketSharePercent. /
+40         											(&Admission_Rate. * &DiagnosedRate.));
+41         /* the following is specific to CCF coding and included prior to the %EasyRun Macro */
+42         /* mock daily admissions replacing the Filepath/DailyAdmissions.csv import */
+43         data dailyadmits;
+44           do i = 0 to 60;
+45             date = '12MAR2020'd + i + 1;
+46             UHCCFMerge_Admits = round(2 + 0.35*i + 3*sin(i/4));
+47             output;
+48           end;
+49           format date date9.;
+50           drop i;
+51         run;
+
+NOTE: The data set WORK.DAILYADMITS has 61 observations and 2 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+52         	data work.dailyAdmitCumSum;
+53         	set work.dailyadmits;
+54         	CUMULATIVE_CASE_COUNT +UHCCFMerge_Admits;
+55         	keep CUMULATIVE_CASE_COUNT date;
+56         	where date>'12MAR2020'd and Date<'17NOV2020'd;
+57         	;run;
+
+NOTE: There were 61 observations read from the data set WORK.DAILYADMITS.
+      WHERE (date>'12MAR2020'D and date<'17NOV2020'D);
+NOTE: The data set WORK.DAILYADMITCUMSUM has 61 observations and 2 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+58         DATA DINIT(Label="Initial Conditions of Simulation");
+59         					FORMAT DATE DATE9.;
+60         					DO TIME = 0 TO 465;
+61         						S_N = &Population.;
+62         /* 						E_N = 0; */
+63         						I_N = &I. / 1;
+64         						R_N = 0;
+65
+66         						DATE = '13MAR2020'd + TIME;
+67         						OUTPUT;
+68         					END;
+69         				RUN;
+
+NOTE: The data set WORK.DINIT has 466 observations and 5 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+70
+71
+72         /* stand-in for the PROC MODEL SOLVE output: a daily SIR path over the DINIT grid */
+73         data TMODEL_SEIR_FIT_I;
+74           set DINIT;
+75           retain S I R;
+76           if _n_=1 then do; S=S_N; I=I_N; R=R_N; end;
+77           else do;
+78             beta=0.30/&Population.; gamma=1/&RecoveryDays.;
+79             newinf=beta*S*I; S=S-newinf; I=I+newinf-gamma*I; R=R+gamma*I;
+80           end;
+81           S_N=S; I_N=I; R_N=R;
+82           _ERRORS_=0; _MODE_='SIMULATE'; _TYPE_='PREDICT';
+83           keep TIME S_N I_N R_N _ERRORS_ _MODE_ _TYPE_;
+84         run;
+
+NOTE: There were 100 observations read from the data set WORK.DINIT.
+NOTE: The data set WORK.TMODEL_SEIR_FIT_I has 100 observations and 7 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+85
+86         /*This one will be for splitting scenarios and oscilation*/
+87
+88         		DATA Store.TMODEL_SEIR_FIT_I;
+89         					FORMAT ModelType $30.DATE ADMIT_DATE DATE9. Scenarioname $30. ScenarioNameUnique $100.;
+90         					ModelType="TMODEL - SEIR - FIT";
+91         					LABEL HOSPITAL_OCCUPANCY="Hospital Occupancy" ICU_OCCUPANCY="ICU Occupancy" VENT_OCCUPANCY="Ventilator Utilization"
+92         						ECMO_OCCUPANCY="ECMO Utilization" DIAL_OCCUPANCY="Dialysis Utilization";
+93         					RETAIN LAG_S LAG_I LAG_R LAG_N CUMULATIVE_SUM_HOSP CUMULATIVE_SUM_ICU CUMULATIVE_SUM_VENT CUMULATIVE_SUM_ECMO CUMULATIVE_SUM_DIAL Cumulative_sum_fatality
+94         						CUMULATIVE_SUM_MARKET_HOSP CUMULATIVE_SUM_MARKET_ICU CUMULATIVE_SUM_MARKET_VENT CUMULATIVE_SUM_MARKET_ECMO CUMULATIVE_SUM_MARKET_DIAL cumulative_Sum_Market_Fatality;
+95         					LAG_S = S_N;
+96         					LAG_E = E_N;
+97         					LAG_I = I_N;
+98         					LAG_R = R_N;
+99         					LAG_N = N;
+100        					SET TMODEL_SEIR_FIT_I(RENAME=(TIME=DAY) DROP=_ERRORS_ _MODE_ _TYPE_);
+101        					N = SUM(S_N, E_N, I_N, R_N);
+102        					SCALE = LAG_N / N;
+103        				/* START: Common Post-Processing Across each Model Type and Approach */
+104        					NEWINFECTED=LAG&IncubationPeriod(SUM(LAG(SUM(S_N,E_N)),-1*SUM(S_N,E_N)));
+105        					IF NEWINFECTED < 0 THEN NEWINFECTED=0;
+106        	HOSP = NEWINFECTED * &HOSP_RATE. * &MarketSharePercent.;
+107        	Hosp=Hosp+0;
+108        					ICU = NEWINFECTED * &ICU_RATE. * &MarketSharePercent. * &HOSP_RATE.;
+109        					VENT = NEWINFECTED * &VENT_RATE. * &MarketSharePercent. * &HOSP_RATE.;
+110        					ECMO = NEWINFECTED * &ECMO_RATE. * &MarketSharePercent. * &HOSP_RATE.;
+111        					DIAL = NEWINFECTED * &DIAL_RATE. * &MarketSharePercent. * &HOSP_RATE.;
+112        					Fatality = NEWINFECTED * &FatalityRate * &MarketSharePercent. * &HOSP_RATE.;
+113        					MARKET_HOSP = NEWINFECTED * &HOSP_RATE.;
+114        					MARKET_ICU = NEWINFECTED * &ICU_RATE. * &HOSP_RATE.;
+115        					MARKET_VENT = NEWINFECTED * &VENT_RATE. * &HOSP_RATE.;
+116        					MARKET_ECMO = NEWINFECTED * &ECMO_RATE. * &HOSP_RATE.;
+117        					MARKET_DIAL = NEWINFECTED * &DIAL_RATE. * &HOSP_RATE.;
+118        					Market_Fatality = NEWINFECTED * &FatalityRate. * &HOSP_RATE.;
+119        					CUMULATIVE_SUM_HOSP + HOSP;
+120        					CUMULATIVE_SUM_ICU + ICU;
+121        					CUMULATIVE_SUM_VENT + VENT;
+122        					CUMULATIVE_SUM_ECMO + ECMO;
+123        					CUMULATIVE_SUM_DIAL + DIAL;
+124        					Cumulative_sum_fatality + Fatality;
+125        					CUMULATIVE_SUM_MARKET_HOSP + MARKET_HOSP;
+126        					CUMULATIVE_SUM_MARKET_ICU + MARKET_ICU;
+127        					CUMULATIVE_SUM_MARKET_VENT + MARKET_VENT;
+128        					CUMULATIVE_SUM_MARKET_ECMO + MARKET_ECMO;
+129        					CUMULATIVE_SUM_MARKET_DIAL + MARKET_DIAL;
+130        					cumulative_Sum_Market_Fatality + Market_Fatality;
+131        					CUMADMITLAGGED=ROUND(LAG&HOSP_LOS.(CUMULATIVE_SUM_HOSP),1) ;
+132        					CUMICULAGGED=ROUND(LAG&ICU_LOS.(CUMULATIVE_SUM_ICU),1) ;
+133        					CUMVENTLAGGED=ROUND(LAG&VENT_LOS.(CUMULATIVE_SUM_VENT),1) ;
+134        					CUMECMOLAGGED=ROUND(LAG&ECMO_LOS.(CUMULATIVE_SUM_ECMO),1) ;
+135        					CUMDIALLAGGED=ROUND(LAG&DIAL_LOS.(CUMULATIVE_SUM_DIAL),1) ;
+136        					CUMMARKETADMITLAG=ROUND(LAG&HOSP_LOS.(CUMULATIVE_SUM_MARKET_HOSP));
+137        					CUMMARKETICULAG=ROUND(LAG&ICU_LOS.(CUMULATIVE_SUM_MARKET_ICU));
+138        					CUMMARKETVENTLAG=ROUND(LAG&VENT_LOS.(CUMULATIVE_SUM_MARKET_VENT));
+139        					CUMMARKETECMOLAG=ROUND(LAG&ECMO_LOS.(CUMULATIVE_SUM_MARKET_ECMO));
+140        					CUMMARKETDIALLAG=ROUND(LAG&DIAL_LOS.(CUMULATIVE_SUM_MARKET_DIAL));
+141        					ARRAY FIXINGDOT _NUMERIC_;
+142        					DO OVER FIXINGDOT;
+143        						IF FIXINGDOT=. THEN FIXINGDOT=0;
+144        					END;
+145        					HOSPITAL_OCCUPANCY= ROUND(CUMULATIVE_SUM_HOSP-CUMADMITLAGGED,1) /*REMOVING STARTING CENSUS CONSTANT*/;
+146        					ICU_OCCUPANCY= ROUND(CUMULATIVE_SUM_ICU-CUMICULAGGED,1);
+147        					VENT_OCCUPANCY= ROUND(CUMULATIVE_SUM_VENT-CUMVENTLAGGED,1);
+148        					ECMO_OCCUPANCY= ROUND(CUMULATIVE_SUM_ECMO-CUMECMOLAGGED,1);
+149        					DIAL_OCCUPANCY= ROUND(CUMULATIVE_SUM_DIAL-CUMDIALLAGGED,1);
+150        					Deceased_Today = Fatality;
+151        					Total_Deaths = Cumulative_sum_fatality;
+152        					MedSurgOccupancy=Hospital_Occupancy-ICU_Occupancy;
+153        					MARKET_HOSPITAL_OCCUPANCY= ROUND(CUMULATIVE_SUM_MARKET_HOSP-CUMMARKETADMITLAG,1);
+154        					MARKET_ICU_OCCUPANCY= ROUND(CUMULATIVE_SUM_MARKET_ICU-CUMMARKETICULAG,1);
+155        					MARKET_VENT_OCCUPANCY= ROUND(CUMULATIVE_SUM_MARKET_VENT-CUMMARKETVENTLAG,1);
+156        					MARKET_ECMO_OCCUPANCY= ROUND(CUMULATIVE_SUM_MARKET_ECMO-CUMMARKETECMOLAG,1);
+157        					MARKET_DIAL_OCCUPANCY= ROUND(CUMULATIVE_SUM_MARKET_DIAL-CUMMARKETDIALLAG,1);
+158        					Market_Deceased_Today = Market_Fatality;
+159        					Market_Total_Deaths = cumulative_Sum_Market_Fatality;
+160        					Market_MEdSurg_Occupancy=Market_Hospital_Occupancy-MArket_ICU_Occupancy;
+161        					DATE = &DAY_ZERO. + round(DAY,1);
+162        					ADMIT_DATE = SUM(DATE, &IncubationPeriod.);
+163        					LABEL
+164        						ADMIT_DATE = "Date of Admission"
+165        						DATE = "Date of Infection"
+166        						DAY = "Day of Pandemic"
+167        						HOSP = "New Hospitalized Patients"
+168        						HOSPITAL_OCCUPANCY = "Current Hospitalized Census"
+169        						MARKET_HOSP = "New Region Hospitalized Patients"
+170        						MARKET_HOSPITAL_OCCUPANCY = "Current Region Hospitalized Census"
+171        						ICU = "New Hospital ICU Patients"
+172        						ICU_OCCUPANCY = "Current Hospital ICU Census"
+173        						MARKET_ICU = "New Region ICU Patients"
+174        						MARKET_ICU_OCCUPANCY = "Current Region ICU Census"
+175        						MedSurgOccupancy = "Current Hospital Medical and Surgical Census (non-ICU)"
+176        						Market_MedSurg_Occupancy = "Current Region Medical and Surgical Census (non-ICU)"
+177        						VENT = "New Hospital Ventilator Patients"
+178        						VENT_OCCUPANCY = "Current Hospital Ventilator Patients"
+179        						MARKET_VENT = "New Region Ventilator Patients"
+180        						MARKET_VENT_OCCUPANCY = "Current Region Ventilator Patients"
+181        						DIAL = "New Hospital Dialysis Patients"
+182        						DIAL_OCCUPANCY = "Current Hospital Dialysis Patients"
+183        						MARKET_DIAL = "New Region Dialysis Patients"
+184        						MARKET_DIAL_OCCUPANCY = "Current Region Dialysis Patients"
+185        						ECMO = "New Hospital ECMO Patients"
+186        						ECMO_OCCUPANCY = "Current Hospital ECMO Patients"
+187        						MARKET_ECMO = "New Region ECMO Patients"
+188        						MARKET_ECMO_OCCUPANCY = "Current Region ECMO Patients"
+189        						Deceased_Today = "New Hospital Mortality: Fatality=Deceased_Today"
+190        						Fatality = "New Hospital Mortality: Fatality=Deceased_Today"
+191        						Total_Deaths = "Cumulative Hospital Mortality"
+192        						Market_Deceased_Today = "New Region Mortality"
+193        						Market_Fatality = "New Region Mortality"
+194        						Market_Total_Deaths = "Cumulative Region Mortality"
+195        						N = "Region Population"
+196        						S_N = "Current Susceptible Population"
+197        						E_N = "Current Exposed Population"
+198        						I_N = "Current Infected Population"
+199        						R_N = "Current Recovered Population"
+200        						NEWINFECTED = "New Infected Population"
+201        						ModelType = "Model Type Used to Generate Scenario"
+202        						SCALE = "Ratio of Previous Day Population to Current Day Population"
+203        						ScenarioIndex = "Scenario ID: Order"
+204        						ScenarioSource = "Scenario ID: Source (BATCH or UI)"
+205        						ScenarioUser = "Scenario ID: User who created Scenario"
+206        						ScenarioNameUnique = "Unique Scenario Name"
+207        						Scenarioname = "Scenario Name"
+208        						;
+209        				/* END: Common Post-Processing Across each Model Type and Approach */
+210        					DROP LAG:  ;
+211        					/*Hosp=Hosp+5.53;*/ /*STATIC ADDITION */
+212        				RUN;
+NOTE: Missing values were generated as a result of performing an operation on missing values.
+      Each place is given by: (Number of times) at (Line):(Column).
+      100 at 102:20
+NOTE: A missing value is less than every number, so comparisons were true for missing
+      values. To leave them out, write "not missing(x) and" before the comparison.
+      Each place is given by: (Number of times) at (Line):(Column).
+      1 at 105:21
+
+NOTE: There were 100 observations read from the data set WORK.TMODEL_SEIR_FIT_I.
+NOTE: The data set STORE.TMODEL_SEIR_FIT_I has 100 observations and 63 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.02 seconds
+      cpu time            0.02 seconds
+      
+
+213        /* listing of a few of the computed census columns */
+214        proc print data=store.TMODEL_SEIR_FIT_I(firstobs=30 obs=40);
+215          var DAY DATE NEWINFECTED HOSPITAL_OCCUPANCY ICU_OCCUPANCY VENT_OCCUPANCY;
+216        run;
+
+NOTE: There were 11 observations read from the data set STORE.TMODEL_SEIR_FIT_I.
+NOTE: PROCEDURE PRINT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+

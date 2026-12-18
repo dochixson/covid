@@ -1,0 +1,7 @@
+{
+  "bundle": "t001_sir_post_processing",
+  "source_file": "machine-fit models/SIR machine fit model.sas",
+  "source_blob_sha": "9610ab25047dfa523bd602979b10ba17bda594d4",
+  "source_commit": "7d19461ab0d7b36ef167348a168d02c1c43516a7",
+  "notes": "Assumption macro variables, DINIT initial-conditions step and the occupancy post-processing DATA step; daily admissions and the SIR path are small stand-in data, IncubationPeriod set to 1, missing semicolon after MarketSharePercent added, VentPercent defined."
+}
