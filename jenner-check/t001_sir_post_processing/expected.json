@@ -1,0 +1,18 @@
+{
+  "_captured_at": "2026-12-18T02:23:55.070681Z",
+  "_captured_run_id": "r_f145d5af368c4a0180becab273030218",
+  "status": "ok",
+  "exit_code": 0,
+  "log_contains": [
+    "NOTE: The data set WORK.DINIT has 466 observations and 5 variables.",
+    "NOTE: The data set STORE.TMODEL_SEIR_FIT_I has 100 observations and 63 variables."
+  ],
+  "log_does_not_contain": [
+    "ERROR:",
+    "[JENNER-ERROR"
+  ],
+  "diagnostics": {
+    "parse_warnings": [],
+    "runtime_warnings": []
+  }
+}
